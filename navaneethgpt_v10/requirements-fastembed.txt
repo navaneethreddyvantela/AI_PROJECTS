@@ -1,0 +1,2 @@
+# Optional neural multilingual embeddings (install with a Python version supported by ONNX Runtime).
+fastembed>=0.10,<1.0

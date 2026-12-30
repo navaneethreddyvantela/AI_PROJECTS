@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+from .config import DB_PATH
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def db_connection() -> Iterator[sqlite3.Connection]:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DB_PATH, timeout=20)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 20000")
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def init_database() -> None:
+    """Create the v5-compatible tables plus revocable API sessions."""
+    with db_connection() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                password_salt TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                analysis_type TEXT NOT NULL,
+                input_text TEXT NOT NULL,
+                result_text TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_analyses_user_id_id "
+            "ON analyses(user_id, id DESC)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS api_sessions (
+                jti TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_sessions_user_id "
+            "ON api_sessions(user_id)"
+        )
+
+
+def create_user(username: str, salt_hex: str, password_hash: str) -> int:
+    with db_connection() as conn:
+        cursor = conn.execute(
+            "INSERT INTO users (username, password_salt, password_hash, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (username, salt_hex, password_hash, utc_now()),
+        )
+        return int(cursor.lastrowid)
+
+
+def get_user_by_username(username: str) -> dict[str, Any] | None:
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT id, username, password_salt, password_hash, created_at "
+            "FROM users WHERE username = ? COLLATE NOCASE",
+            (username,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_public_user(user_id: int) -> dict[str, Any] | None:
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT id, username, created_at FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_session(jti: str, user_id: int, expires_at: str) -> None:
+    with db_connection() as conn:
+        conn.execute(
+            "INSERT INTO api_sessions (jti, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (jti, user_id, utc_now(), expires_at),
+        )
+
+
+def get_active_session(jti: str, user_id: int) -> dict[str, Any] | None:
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT jti, user_id, expires_at, revoked_at FROM api_sessions "
+            "WHERE jti = ? AND user_id = ? AND revoked_at IS NULL",
+            (jti, user_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def revoke_session(jti: str) -> None:
+    with db_connection() as conn:
+        conn.execute(
+            "UPDATE api_sessions SET revoked_at = ? WHERE jti = ? AND revoked_at IS NULL",
+            (utc_now(), jti),
+        )
+
+
+def save_analysis(user_id: int, kind: str, input_text: str, result_text: str) -> dict[str, Any]:
+    with db_connection() as conn:
+        cursor = conn.execute(
+            "INSERT INTO analyses (user_id, created_at, analysis_type, input_text, result_text) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (user_id, utc_now(), kind, input_text, result_text),
+        )
+        row = conn.execute(
+            "SELECT id, user_id, created_at, analysis_type, input_text, result_text "
+            "FROM analyses WHERE id = ? AND user_id = ?",
+            (int(cursor.lastrowid), user_id),
+        ).fetchone()
+    return dict(row)
+
+
+def get_user_history(user_id: int, limit: int = 100) -> list[dict[str, Any]]:
+    with db_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, user_id, created_at, analysis_type, input_text, result_text "
+            "FROM analyses WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_user_history(user_id: int) -> int:
+    with db_connection() as conn:
+        cursor = conn.execute("DELETE FROM analyses WHERE user_id = ?", (user_id,))
+        return int(cursor.rowcount)
+
+
+def delete_analysis(user_id: int, analysis_id: int) -> bool:
+    with db_connection() as conn:
+        cursor = conn.execute(
+            "DELETE FROM analyses WHERE id = ? AND user_id = ?",
+            (analysis_id, user_id),
+        )
+        return cursor.rowcount > 0

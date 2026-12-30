@@ -1,0 +1,41 @@
+# API keys and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Python environments
+.venv/
+.venv-*/
+venv/
+__pycache__/
+*.pyc
+
+# Frontend dependencies
+node_modules/
+dist/
+build/
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# RAG data
+uploads/
+qdrant_storage/
+vector_store/
+chroma_db/
+
+# Cache and logs
+.cache/
+.pytest_cache/
+*.log
+
+# AI model files
+*.onnx
+*.safetensors
+*.gguf
+*.bak*
+.vscode/

@@ -1,0 +1,4 @@
+# Optional CPU reranker. If installation fails on your Python version, v9 continues with RRF ranking.
+-r requirements.txt
+flashrank>=0.2.10,<1.0
+tokenizers>=0.19,<1.0
